@@ -204,10 +204,11 @@ over their range. The usage comment at the top of each script lists its options.
 | `tri_curves.py` | stress ratio, dilation, q/p or void ratio against axial strain, next to the laboratory curves; table of void ratios, peak and end values |
 | `tri_csl.py` | stress paths and end states in the (p, q) plane, the isotropic compression in the (ln p, v) plane, and the critical state line in both; table of the fitted parameters |
 | `tri_love_weber.py` | table of the Love-Weber stress of each snapshot against the platen and membrane stresses |
-| `cg.py` | coarse-graining of particle and contact snapshots with a Gaussian kernel (Goldhirsch 2010; Weinhart et al. 2012 for the contacts with walls): density, solid fraction, velocity, kinetic and contact stress; used by the two scripts below |
+| `cg.py` | coarse-graining of particle and contact snapshots with a Gaussian kernel (Goldhirsch 2010; Weinhart et al. 2012 for the contacts with walls): density, solid fraction, velocity, kinetic and contact stress; used by the scripts below |
 | `cg_fields.py` | coarse-grained fields of a square-box direct shear snapshot at several kernel widths: maps of solid fraction, contact pressure and shear rate on the vertical mid-plane, profiles over the height, the contact and kinetic parts of the stress; table of the values at the center of the shear band |
 | `cg_annular.py` | coarse-grained fields of an annular shear run, averaged over the azimuth and over the snapshots of the steady shear, and their values in the bulk cells: pressure, shear stress, μ = τ/p, shear rate, inertial number, solid fraction |
 | `mu_of_I.py` | μ and the solid fraction against the inertial number from annular shear runs coarse-grained by `cg_annular.py`, with a fitted law (Jop et al. 2006, or its linear limit μ_s + b I); table of the fits and the points |
+| `cg_balance.py` | forces carried across horizontal planes by the coarse-grained stress, against the forces on the walls (the balance of momentum): the torque and axial force across the planes of annular shear runs (fields of `cg_annular.py`) over those on the top plate, with a table of their values in the bulk; the shear and normal force across the planes of a square-box direct shear snapshot at several kernel widths, next to the forces on the floor, the lower box and the lid |
 | `dsplot.py` | shared helpers: reading run folders, figure style |
 | `run_case.py` | launches a run in its own folder (see above) |
 
@@ -224,6 +225,8 @@ python <scripts>/tri_csl.py --pq tri_csl_pq --lnp tri_ncl_lnp --iso iso_mono mon
 python <scripts>/cg_fields.py --run hartl_3.1kPa --snap snap_d04.00mm --out cg_fields
 python <scripts>/cg_annular.py --run p3100_I0.01 --width 1 --strain_min 2
 python <scripts>/mu_of_I.py --out mu_of_I --law linear p3100_I0.001 p3100_I0.01 p3100_I0.1 p12500_I0.001 p12500_I0.01 p12500_I0.1
+python <scripts>/cg_balance.py --out cg_balance p3100_I0.001 p3100_I0.01 p3100_I0.1
+python <scripts>/cg_balance.py --out cg_balance_ds --direct hartl_3.1kPa --snap snap_d04.00mm
 ```
 
 ## Other programs
