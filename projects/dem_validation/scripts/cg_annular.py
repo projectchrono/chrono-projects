@@ -24,14 +24,22 @@
 #   their values in cells of the bulk, away from the plates (margin_plate
 #   diameters from the centers of the glued layers) and the side walls
 #   (margin_wall diameters).
+# The kinetic stress measures the velocity fluctuations against the mean velocity
+# at the field point (Goldhirsch 2010), so it also contains a part from the mean
+# shear across the kernel, rho w^2 (dV/dr dV/dr^T + dV/dy dV/dy^T); in the flow
+# direction it is about nu I^2 (w/d)^2 p, which matters at high I. With
+# --kinetic particle, the fluctuations are taken against the mean velocity
+# interpolated at each particle.
 # Writes <run>/cg/w<width>_cells.csv (one row per bulk cell) and
 # <run>/cg/w<width>_fields.npz (the fields on the grid, with the full contact and
-# kinetic stress tensors and the strain-rate tensor); with --strain_max, the names
-# end in _g<strain_min>-<strain_max>. Needs numpy only.
+# kinetic stress tensors and the strain-rate tensor); with --kinetic particle, the
+# names end in _kp, and with --strain_max, in _g<strain_min>-<strain_max>. Needs
+# numpy only.
 #
 # Usage:
 #   python cg_annular.py --run <dir> [--width 1] [--strain_min 2] [--strain_max <g>]
-#                        [--grid 1e-3] [--cell 1] [--margin_plate 2] [--margin_wall 2]
+#                        [--kinetic field|particle] [--grid 1e-3] [--cell 1]
+#                        [--margin_plate 2] [--margin_wall 2]
 #   width, cell and margins in mean bead diameters; grid in m.
 #
 # =============================================================================
@@ -66,6 +74,28 @@ def strain_rate(V, grid_r, grid_y):
     return D, np.sqrt(2 * np.einsum("ab...,ab...->...", Dd, Dd))
 
 
+def bilinear(F, grid_r, grid_y, r, y):
+    """Bilinear interpolation of the fields F (K, nr, ny) on the uniform (r, y) grid at the points (r, y), clamped
+    at the edges of the grid. Returns (K, len(r))."""
+    fr = np.clip((r - grid_r[0]) / (grid_r[1] - grid_r[0]), 0, len(grid_r) - 1 - 1e-9)
+    fy = np.clip((y - grid_y[0]) / (grid_y[1] - grid_y[0]), 0, len(grid_y) - 1 - 1e-9)
+    i, j = fr.astype(int), fy.astype(int)
+    a, b = fr - i, fy - j
+    return (1 - a) * (1 - b) * F[:, i, j] + a * (1 - b) * F[:, i + 1, j] + (1 - a) * b * F[:, i, j + 1] + a * b * F[:, i + 1, j + 1]
+
+
+def kinetic_particle_mean(snaps, V, grid_r, grid_y, w):
+    """Sum over the snapshots of m v' v' phi on the (r, y) grid, (3, 3, nr, ny), with v' the velocity of a particle
+    less the mean velocity V interpolated at its position (cylindrical components)."""
+    out = None
+    for pos, m, v in snaps:
+        vp = v - bilinear(V, grid_r, grid_y, np.hypot(pos[:, 0], pos[:, 2]), pos[:, 1]).T
+        wts = np.column_stack([m * vp[:, a] * vp[:, b] for a in range(3) for b in range(3)])
+        s = cg.splat_axisym(pos, wts, w, grid_r, grid_y)
+        out = s if out is None else out + s
+    return out.reshape((3, 3) + out.shape[1:])
+
+
 def snapshot_value(comment, key):
     """Value of 'key = <number>' in the comment line of a snapshot."""
     text = " ".join(comment)
@@ -78,6 +108,8 @@ def main():
     ap.add_argument("--width", type=float, default=1.0)
     ap.add_argument("--strain_min", type=float, default=2.0)
     ap.add_argument("--strain_max", type=float, default=None)
+    ap.add_argument("--kinetic", choices=("field", "particle"), default="field",
+                    help="mean velocity of the kinetic stress fluctuations: at the field point, or at each particle")
     ap.add_argument("--grid", type=float, default=1e-3)
     ap.add_argument("--cell", type=float, default=1.0)
     ap.add_argument("--margin_plate", type=float, default=2.0)
@@ -103,6 +135,7 @@ def main():
     sum_part = None
     sum_cont = None
     faces = []
+    kept = []  # with --kinetic particle: positions, masses and cylindrical velocities of each snapshot
     for name in use:
         s = cg.Snapshot(run, name, density, first)
         y_face = snapshot_value(s.comment, "y_face")
@@ -110,6 +143,8 @@ def main():
         if sum_part is None:
             grid_y = np.arange(0.0, y_face + 2 * d, args.grid)
         ppos, pw = s.particle_sources_cyl()
+        if args.kinetic == "particle":
+            kept.append((ppos, pw[:, 0], pw[:, 2:5] / pw[:, :1]))
         cpos, cw = s.contact_sources_cyl()
         part = cg.splat_axisym(ppos, pw, w, grid_r, grid_y)
         cont = cg.splat_axisym(cpos, cw, w, grid_r, grid_y)
@@ -119,6 +154,8 @@ def main():
     n = len(use)
     norm = np.repeat(cg.interval_mass(grid_r, r_in, r_out, w)[:, None], len(grid_y), axis=1)
     F = cg.fields(sum_part / n, sum_cont / n, density, np.maximum(norm, 1e-3))
+    if args.kinetic == "particle":
+        F["sk"] = kinetic_particle_mean(kept, F["V"], grid_r, grid_y, w) / n / np.maximum(norm, 1e-3)[None, None]
 
     D, rate = strain_rate(F["V"], grid_r, grid_y)
     stot = F["sc"] + F["sk"]
@@ -168,6 +205,8 @@ def main():
     rows = np.array(rows)
 
     tag = ("w%gd" % args.width).replace(".", "p")
+    if args.kinetic == "particle":
+        tag += "_kp"
     if args.strain_max is not None:
         tag += "_g%g-%g" % (args.strain_min, args.strain_max)
     out_dir = os.path.join(run, "cg")
@@ -175,8 +214,8 @@ def main():
     header = "r,y,nu,p,tau,mu,rate,I,s_phiy,s_yy,s_phiy_over_s_yy,pk_over_pc,V_phi"
     comment = (
         "# %s: %d snapshots from strain %g (%s to %s); width %g d (d = %.5g m); bulk cells %g d, %g d from the glued layers "
-        "and %g d from the side walls\n" % (os.path.basename(os.path.normpath(run)), n, args.strain_min, use[0], use[-1], args.width, d, args.cell, args.margin_plate,
-                                            args.margin_wall)
+        "and %g d from the side walls%s\n" % (os.path.basename(os.path.normpath(run)), n, args.strain_min, use[0], use[-1], args.width, d, args.cell, args.margin_plate,
+                                              args.margin_wall, "; kinetic stress about the mean velocity at each particle" if args.kinetic == "particle" else "")
     )
     with open(os.path.join(out_dir, tag + "_cells.csv"), "w") as f:
         f.write(comment)

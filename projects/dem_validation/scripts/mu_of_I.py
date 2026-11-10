@@ -29,6 +29,8 @@
 # Usage:
 #   python mu_of_I.py --out <file prefix> [--law jop|linear] [--width w1d]
 #                     [--qs_table <cg_fields_table.md>] [--literature] <run dir> [<run dir> ...]
+#   --width names the cg_annular.py outputs to use: w1d, or w1d_kp for the kinetic
+#   stress about the mean velocity at each particle (cg_annular.py --kinetic particle).
 #
 # =============================================================================
 
