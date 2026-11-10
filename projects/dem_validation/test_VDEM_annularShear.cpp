@@ -765,8 +765,8 @@ int main(int argc, char* argv[]) {
           "gap: distance between the centers of the glued layers.\n";
     ts << "# p_top = Fy(top)/area, p_bottom = -Fy(bottom)/area; tau = |torque| / torque_arm (uniform shear stress); mu = tau / "
           "p_top; I_nom: nominal inertial number at the mid radius, from the gap and the target pressure.\n";
-    ts << "# phi_center: solid fraction of the beads whose centers lie in the middle half of the gap and 2 diameters or more "
-          "from the side walls; f_inner, f_outer: radial contact force on the side walls.\n";
+    ts << "# phi_center: solid fraction of the slab 0.25 y_face < y < 0.75 y_face over the whole annulus (the volume of each bead "
+          "inside the slab); f_inner, f_outer: radial contact force on the side walls.\n";
     ts << "time,phase,strain,omega,angle,gap,y_face,v_top,p_target,p_top,p_bottom,torque_top,torque_bottom,tau_top,tau_bottom,"
           "mu_top,mu_bottom,I_nom,phi_center,f_inner,f_outer,kinetic_energy,"
           "contacts,contacts_pp,contacts_pw,coord,coord_mech,rattlers,frac_sliding,mean_fn,"
@@ -933,22 +933,22 @@ int main(int argc, char* argv[]) {
             double H = phase >= 1 ? gap() : NAN;
             double I_nom = phase == 2 ? omega * r_mid / H * d_mean / std::sqrt(p.pressure / p.density) : 0.0;
 
-            // Solid fraction in the middle half of the gap, 2 diameters or more from the side walls (beads counted by
-            // their centers)
+            // Solid fraction of the slab 0.25 y_face < y < 0.75 y_face over the whole annulus, from the volume of each
+            // bead inside the slab. Beads counted whole by their centers would follow the layering of the packing at
+            // the plates and walls, and the count would depend on where the slab edges cut the layers.
             double phi_center = NAN;
             if (phase >= 1) {
                 double y_a = 0.25 * y_face;
                 double y_b = 0.75 * y_face;
-                double rho_a = p.r_in + 2 * d_mean;
-                double rho_b = p.r_out - 2 * d_mean;
                 double v_solid = 0;
                 for (size_t i = 0; i < beads.size(); i++) {
-                    const auto& c = beads[i]->GetPos();
-                    double rho2 = c.x() * c.x() + c.z() * c.z();
-                    if (c.y() > y_a && c.y() < y_b && rho2 > rho_a * rho_a && rho2 < rho_b * rho_b)
-                        v_solid += (4.0 / 3) * CH_PI * radius_of[i] * radius_of[i] * radius_of[i];
+                    double R = radius_of[i];
+                    double y_c = beads[i]->GetPos().y();
+                    double s_a = std::clamp(y_a - y_c, -R, R);
+                    double s_b = std::clamp(y_b - y_c, -R, R);
+                    v_solid += CH_PI * (R * R * (s_b - s_a) - (s_b * s_b * s_b - s_a * s_a * s_a) / 3);
                 }
-                phi_center = v_solid / (CH_PI * (rho_b * rho_b - rho_a * rho_a) * (y_b - y_a));
+                phi_center = v_solid / (CH_PI * (p.r_out * p.r_out - p.r_in * p.r_in) * (y_b - y_a));
             }
 
             double ke = 0;
