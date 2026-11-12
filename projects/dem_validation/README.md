@@ -188,9 +188,9 @@ python ds_render.py --render images --out forcenet
 
 The scripts in `scripts/` read run folders and write figures (PNG at 300 dpi and SVG), Markdown tables and clips. They
 need Python 3 with NumPy and Matplotlib; `ds_networks.py` and `ds_render.py` also need Pillow, `ds_render.py` needs
-FFmpeg on the PATH, and `mu_of_I.py` needs SciPy. The figures use the Calibri font where it is installed.
-`ds_curves.py`, `ds_plateau.py` and `tri_curves.py` draw runs that differ only in their seed as their mean, with a band
-over their range. The usage comment at the top of each script lists its options.
+FFmpeg on the PATH, and `mu_of_I.py`, `annular_campaign.py` and `tri_iso.py` need SciPy. The figures use the Calibri
+font where it is installed. `ds_curves.py`, `ds_plateau.py` and `tri_curves.py` draw runs that differ only in their seed
+as their mean, with a band over their range. The usage comment at the top of each script lists its options.
 
 | Script | Output |
 |---|---|
@@ -204,11 +204,13 @@ over their range. The usage comment at the top of each script lists its options.
 | `tri_curves.py` | stress ratio, dilation, q/p or void ratio against axial strain, next to the laboratory curves; table of void ratios, peak and end values |
 | `tri_csl.py` | stress paths and end states in the (p, q) plane, the isotropic compression in the (ln p, v) plane, and the critical state line in both; table of the fitted parameters |
 | `tri_love_weber.py` | table of the Love-Weber stress of each snapshot against the platen and membrane stresses |
+| `tri_iso.py` | isotropic compression with unload-reload loops (run at a constant rate of ln p) in the (p, e) plane, with the end states of triaxial compressions and the steady states of annular shear runs; the tangent bulk modulus on the final unloading; table of the void ratio at each hold, the fit of each branch, κ and K at several pressures and the lag of the platen stress |
 | `cg.py` | coarse-graining of particle and contact snapshots with a Gaussian kernel (Goldhirsch 2010; Weinhart et al. 2012 for the contacts with walls): density, solid fraction, velocity, kinetic and contact stress; used by the scripts below |
 | `cg_fields.py` | coarse-grained fields of a square-box direct shear snapshot at several kernel widths: maps of solid fraction, contact pressure and shear rate on the vertical mid-plane, profiles over the height, the contact and kinetic parts of the stress; table of the values at the center of the shear band |
 | `cg_annular.py` | coarse-grained fields of an annular shear run, averaged over the azimuth and over the snapshots of the steady shear, and their values in the bulk cells: pressure, shear stress, μ = τ/p, shear rate, inertial number, solid fraction |
 | `mu_of_I.py` | μ and the solid fraction against the inertial number from annular shear runs coarse-grained by `cg_annular.py`, with a fitted law (Jop et al. 2006, or its linear limit μ_s + b I); table of the fits and the points |
 | `cg_balance.py` | forces carried across horizontal planes by the coarse-grained stress, against the forces on the walls (the balance of momentum): the torque and axial force across the planes of annular shear runs (fields of `cg_annular.py`) over those on the top plate, with a table of their values in the bulk; the shear and normal force across the planes of a square-box direct shear snapshot at several kernel widths, next to the forces on the floor, the lower box and the lid |
+| `annular_campaign.py` | figures and tables of a set of annular shear runs coarse-grained by `cg_annular.py`, one subcommand each: `cells` (maps of the solid fraction and of I over its nominal value, with the bulk cells), `profiles` (velocity, I, μ and solid fraction across the gap), `width` (bulk μ and N1/p against the kernel width, next to the direct shear band of `cg_fields.py`), `muI` (μ(I) and the solid fraction for groups of runs, with a fitted law), `confidence` (rms residual of the Jop fit against a fixed I_0), `stratification` (radial pressure ratio across the bulk), `tensor` (normal-stress differences and the angle between the principal axes of stress and strain rate), `softness` (bulk solid fraction and μ against (p/E)^(2/3)) |
 | `dsplot.py` | shared helpers: reading run folders, figure style |
 | `run_case.py` | launches a run in its own folder (see above) |
 
@@ -227,6 +229,9 @@ python <scripts>/cg_annular.py --run p3100_I0.01 --width 1 --strain_min 2
 python <scripts>/mu_of_I.py --out mu_of_I --law linear p3100_I0.001 p3100_I0.01 p3100_I0.1 p12500_I0.001 p12500_I0.01 p12500_I0.1
 python <scripts>/cg_balance.py --out cg_balance p3100_I0.001 p3100_I0.01 p3100_I0.1
 python <scripts>/cg_balance.py --out cg_balance_ds --direct hartl_3.1kPa --snap snap_d04.00mm
+python <scripts>/annular_campaign.py muI --out mu_of_I_all --group "3.1 kPa" p3100_I0.01,p3100_I0.1,p3100_I1 --group "12.5 kPa" p12500_I0.01,p12500_I0.1 --nofit p3100_I1
+python <scripts>/annular_campaign.py softness --out softness --group "I = 0.01" p500_I0.01,p3100_I0.01,p12500_I0.01
+python <scripts>/tri_iso.py --out tri_iso --iso iso_dense iso_loose --labels dense loose --triaxial dense_s3100 loose_s3100
 ```
 
 ## Other programs
