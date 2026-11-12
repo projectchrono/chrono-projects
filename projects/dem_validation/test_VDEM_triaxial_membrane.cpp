@@ -29,12 +29,15 @@
 //                 plates standing on the bottom platen), settle under gravity
 // - consolidate : at t_place the top platen is placed on the sample, driven by a stress servo, and the membrane is
 //                 switched on; the membrane pressure and the servo's target rise from zero to the consolidation
-//                 pressure by t_mold, when the mold, unloaded by the membrane, is lifted clear of the specimen
+//                 pressure by t_mold, when the mold, unloaded by the membrane, is lifted clear of the specimen. The
+//                 gravitational acceleration becomes --gravity_test (by default unchanged; 0 removes the self-weight,
+//                 which matters at low cell pressures)
 // - test        : from t_test, either
 //                 triaxial:  the top platen moves down at constant speed (the axial strain rate times the height at
 //                            the start of the test), the bottom platen is fixed, the membrane holds sigma3
 //                 isotropic: the platen servo and the membrane follow a list of pressures, from each to the next at a
-//                            constant rate, with a hold at each (compression with unload-reload loops)
+//                            constant rate (or a constant rate of ln p, --ramp_log), with a hold at each (compression
+//                            with unload-reload loops)
 //
 // The friction of a contact is the larger of its two materials' values, so that the platens' friction (larger than the
 // spheres') applies at the sphere-platen contacts; the mold has no friction of its own. The sphere friction is mu_fill
@@ -138,8 +141,10 @@ struct Params {
     double strain_end;         // axial strain at the end of the triaxial test
     std::vector<double> path;  // pressures of the isotropic test, Pa (the first is the consolidation pressure)
     double ramp;               // pressure rate of the isotropic test, Pa/s
+    double ramp_log;           // rate of ln p of the isotropic test, 1/s (0: the constant rate ramp)
     double hold;               // hold at each pressure of the isotropic test, s
     double gravity;            // m/s^2
+    double gravity_test;       // from the placement of the top platen on, m/s^2
     double t_place;            // place the top platen and switch the membrane on, s
     double t_mold;             // lift the mold clear of the specimen, s
     double t_test;             // start of the test, s
@@ -221,8 +226,10 @@ bool GetParams(int argc, char* argv[], Params& p) {
     cli.AddOption<double>("Loading", "strain_end", "Axial strain at the end of the triaxial test", "0.25");
     cli.AddOption<std::vector<double>>("Loading", "path", "Pressures of the isotropic test, the first being the consolidation pressure (Pa)", "1e4,1e5,2.5e4,1e5,4e5,1e5,4e5,1e4");
     cli.AddOption<double>("Loading", "ramp", "Pressure rate of the isotropic test (Pa/s)", "2e5");
+    cli.AddOption<double>("Loading", "ramp_log", "Rate of ln p of the isotropic test, instead of --ramp (1/s; 0: off)", "0");
     cli.AddOption<double>("Loading", "hold", "Hold at each pressure of the isotropic test (s)", "0.1");
     cli.AddOption<double>("Loading", "gravity", "Gravitational acceleration (m/s2)", "9.81");
+    cli.AddOption<double>("Loading", "gravity_test", "Gravitational acceleration from the placement of the top platen on (m/s2; default: --gravity)");
     cli.AddOption<double>("Loading", "t_place", "Place the top platen and switch the membrane on (s)", "1.0");
     cli.AddOption<double>("Loading", "t_mold", "Lift the mold clear of the specimen (s)", "1.2");
     cli.AddOption<double>("Loading", "t_test", "Start of the test (s)", "2.0");
@@ -300,8 +307,10 @@ bool GetParams(int argc, char* argv[], Params& p) {
     p.strain_end = cli.GetAsType<double>("strain_end");
     p.path = cli.GetAsType<std::vector<double>>("path");
     p.ramp = cli.GetAsType<double>("ramp");
+    p.ramp_log = cli.GetAsType<double>("ramp_log");
     p.hold = cli.GetAsType<double>("hold");
     p.gravity = cli.GetAsType<double>("gravity");
+    p.gravity_test = cli.CheckOption("gravity_test") ? cli.GetAsType<double>("gravity_test") : p.gravity;
     p.t_place = cli.GetAsType<double>("t_place");
     p.t_mold = cli.GetAsType<double>("t_mold");
     p.t_test = cli.GetAsType<double>("t_test");
@@ -366,6 +375,10 @@ bool GetParams(int argc, char* argv[], Params& p) {
         std::cerr << "The isotropic test needs at least one pressure in --path" << endl;
         return false;
     }
+    if (p.test == "isotropic" && p.ramp_log > 0 && *std::min_element(p.path.begin(), p.path.end()) <= 0) {
+        std::cerr << "--ramp_log needs positive pressures in --path" << endl;
+        return false;
+    }
     if (!(p.t_place < p.t_mold && p.t_mold <= p.t_test)) {
         std::cerr << "Need t_place < t_mold <= t_test" << endl;
         return false;
@@ -388,19 +401,29 @@ class FrictionMax : public ChContactMaterialCompositionStrategy {
 };
 
 // -----------------------------------------------------------------------------
-// Pressure path of the isotropic test: from each pressure to the next at a constant rate, then a hold
+// Pressure path of the isotropic test: from each pressure to the next at a constant rate of p, or of ln p (log_rate
+// positive), then a hold. At a constant rate of ln p the lag of the platen servo stays a fixed fraction of the pressure,
+// and an e-ln p curve is sampled evenly.
 // -----------------------------------------------------------------------------
 
 struct PressurePath {
     std::vector<double> pressures;
-    double rate;
+    double rate;      // Pa/s
+    double log_rate;  // 1/s
     double hold;
+
+    /// Duration of the ramp from pressure k to pressure k + 1.
+    double RampTime(size_t k) const {
+        if (log_rate > 0)
+            return std::abs(std::log(pressures[k + 1] / pressures[k])) / log_rate;
+        return std::abs(pressures[k + 1] - pressures[k]) / rate;
+    }
 
     /// Time from the start of the test to the end of the hold after pressure k + 1.
     double SegmentEnd(size_t k) const {
         double t = 0;
         for (size_t j = 0; j <= k && j + 1 < pressures.size(); j++)
-            t += std::abs(pressures[j + 1] - pressures[j]) / rate + hold;
+            t += RampTime(j) + hold;
         return t;
     }
 
@@ -409,9 +432,13 @@ struct PressurePath {
     /// Pressure at time t after the start of the test.
     double Pressure(double t) const {
         for (size_t k = 0; k + 1 < pressures.size(); k++) {
-            double ramp_time = std::abs(pressures[k + 1] - pressures[k]) / rate;
-            if (t < ramp_time)
-                return pressures[k] + (pressures[k + 1] - pressures[k]) * t / ramp_time;
+            double ramp_time = RampTime(k);
+            if (t < ramp_time) {
+                double s = t / ramp_time;
+                if (log_rate > 0)
+                    return pressures[k] * std::pow(pressures[k + 1] / pressures[k], s);
+                return pressures[k] + (pressures[k + 1] - pressures[k]) * s;
+            }
             t -= ramp_time;
             if (t < hold)
                 return pressures[k + 1];
@@ -904,7 +931,7 @@ int main(int argc, char* argv[]) {
     double R = p.diameter / 2;
     double R_platen = p.platen_diameter / 2;
     bool triaxial = p.test == "triaxial";
-    PressurePath path{p.path, p.ramp, p.hold};
+    PressurePath path{p.path, p.ramp, p.ramp_log, p.hold};
 
     // Sphere sizes: the count of each radius from its fraction, in random order
     std::mt19937 rng((unsigned int)p.seed);
@@ -1155,6 +1182,7 @@ int main(int argc, char* argv[]) {
             v_top = top->GetPosDt().y();
             mold_lifted = mold->GetPos().y() > 1e-6;
             mat_sphere->SetFriction((float)p.mu);
+            sys->SetGravitationalAcceleration(ChVector3d(0, -p.gravity_test, 0));
         }
         if (phase == 2) {
             t_start = extra[1];
@@ -1209,8 +1237,10 @@ int main(int argc, char* argv[]) {
         m.Add("strain_end", p.strain_end);
         m.Add("path", p.path);
         m.Add("ramp", p.ramp);
+        m.Add("ramp_log", p.ramp_log);
         m.Add("hold", p.hold);
         m.Add("gravity", p.gravity);
+        m.Add("gravity_test", p.gravity_test);
         m.Add("t_place", p.t_place);
         m.Add("t_mold", p.t_mold);
         m.Add("t_test", p.t_test);
@@ -1360,6 +1390,7 @@ int main(int argc, char* argv[]) {
             }
             place_top();
             mat_sphere->SetFriction((float)p.mu);
+            sys->SetGravitationalAcceleration(ChVector3d(0, -p.gravity_test, 0));
             phase = 1;
         }
 
