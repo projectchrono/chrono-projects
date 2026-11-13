@@ -30,6 +30,10 @@
 #                   the principal axes of stress and strain rate, against I
 #   softness        bulk solid fraction and mu against (p/E)^(2/3), for groups of
 #                   runs at the same nominal I
+#   transient       approach to steady shear: bulk mu and solid fraction in the
+#                   strain windows of cg_annular.py --strain_max, the stress
+#                   ratio on the top plate, and the dilatancy tan(psi) against the
+#                   distance from the steady solid fraction of a reference run
 # Each writes a figure (PNG at 300 dpi and SVG) and a Markdown table.
 #
 # Runs are folders relative to the working directory. Groups of runs:
@@ -49,8 +53,10 @@
 # =============================================================================
 
 import argparse
+import glob
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -503,13 +509,89 @@ def cmd_softness(a):
     finish(fig, a.out, lines)
 
 
+def window_tags(run, tag):
+    """The strain-window outputs of cg_annular.py for one run: sorted list of (strain_min, strain_max, tag)."""
+    out = []
+    for path in glob.glob(os.path.join(run, "cg", tag + "_g*_fields.npz")):
+        m = re.search(r"_g([0-9.e+-]+)-([0-9.e+-]+)_fields\.npz$", os.path.basename(path))
+        if m:
+            out.append((float(m.group(1)), float(m.group(2)), os.path.basename(path)[:-len("_fields.npz")]))
+    return sorted(out)
+
+
+def cmd_transient(a):
+    """Approach to steady shear: bulk mu and solid fraction in strain windows, the plate stress ratio, and the
+    dilatancy tan(psi) = -(1/phi) dphi/dgamma against phi - phi_steady."""
+    refs = {float(i): bulk(r, a.tag) for i, r in a.ref}
+    fig, axes = plt.subplots(1, 3, figsize=tuple(a.size))
+    lines = ["# Approach to steady shear (bulk values in strain windows; steady references: %s)" % ", ".join(
+        "I_nom %g: %s (mu %.3f, phi %.4f)" % (i, b["run"], b["mu"], b["nu"]) for i, b in sorted(refs.items())), "",
+        "| group | run | phi at the first window | peak mu, plate (strain) | peak mu, bulk (strain) | mu, phi over the last 1 of strain |",
+        "|---|---|---|---|---|---|"]
+    dil = []
+    rows = []
+    for k, (label, rr) in enumerate(a.group):
+        run = split_list(rr)[0]
+        meta = cg.read_meta(run)
+        ref = refs.get(meta["I_nominal"])
+        wins = window_tags(run, a.tag)
+        bs = [(0.5 * (g0 + g1), bulk(run, t)) for g0, g1, t in wins]
+        g = np.array([x for x, _ in bs])
+        mu = np.array([b["mu"] for _, b in bs])
+        nu = np.array([b["nu"] for _, b in bs])
+        ts = dsplot.read_timeseries(run)
+        sel = [j for j, ph in enumerate(ts["phase"]) if ph == max(ts["phase"])]
+        gt = np.array([ts["strain"][j] for j in sel])
+        mt = np.array([ts["mu_top"][j] for j in sel])
+        marker, color, filled = style(k)
+        color = LINE_COLORS[k % len(LINE_COLORS)]
+        ls = ["-", "--", "-.", ":"][k % 4]
+        axes[0].plot(gt, mt, ls, color=color, lw=0.7, alpha=0.6)
+        axes[0].plot(g, mu, marker, color=color, mfc=color if filled else "white", ms=3.5, mew=0.9, lw=0, label=label)
+        axes[1].plot(g, nu, ls, marker=marker, color=color, mfc=color if filled else "white", ms=3.5, mew=0.9, lw=0.9, label=label)
+        if ref is not None:
+            for ax, key in ((axes[0], "mu"), (axes[1], "nu")):
+                ax.axhline(ref[key], color=color, lw=0.6, ls=":")
+            # tan(psi) from centered differences of the windows, away from the start-up ramp
+            for j in range(1, len(g) - 1):
+                if g[j] >= a.skip:
+                    tanpsi = -(nu[j + 1] - nu[j - 1]) / (g[j + 1] - g[j - 1]) / nu[j]
+                    dil.append((k, nu[j] - ref["nu"], tanpsi))
+                    axes[2].plot(nu[j] - ref["nu"], tanpsi, marker, color=color, mfc=color if filled else "white", ms=3.5, mew=0.9, lw=0)
+        jp = int(np.argmax(mt))
+        jb = int(np.argmax(mu))
+        late = g >= g.max() - 1.0
+        lines.append("| %s | %s | %.4f | %.3f (%.2f) | %.3f (%.2f) | %.3f, %.4f |" % (
+            label, run_name(run), nu[0], mt[jp], gt[jp], mu[jb], g[jb], mu[late].mean(), nu[late].mean()))
+        rows += ["| %s | %.3f | %.3g | %.3f | %.4f | %.0f |" % (label, x, b["I"], b["mu"], b["nu"], b["p"]) for x, b in bs]
+    if dil:
+        d = np.array(dil)
+        K = float(np.sum(d[:, 1] * d[:, 2]) / np.sum(d[:, 1] ** 2))
+        r = float(np.sqrt(np.mean((d[:, 2] - K * d[:, 1]) ** 2)))
+        x = np.linspace(d[:, 1].min(), d[:, 1].max(), 20)
+        axes[2].plot(x, K * x, color=FIT_PURPLE, lw=1.3)
+        axes[2].text(0.04, 0.9, r"fit: $\tan\psi$ = %.1f $(\phi - \phi_{ss})$" % K, transform=axes[2].transAxes, fontsize=8, color=FIT_PURPLE)
+        lines += ["", "Dilatancy tan(psi) = K (phi - phi_ss) through the origin, windows from a strain of %g: K = %.2f, rms %.4f, %d points." % (
+            a.skip, K, r, len(d))]
+    axes[2].axhline(0, color="black", lw=0.5)
+    axes[2].axvline(0, color="black", lw=0.5)
+    for ax, (xl, yl) in zip(axes, (("nominal strain", r"$\mu = \tau / p$"), ("nominal strain", "bulk solid fraction"),
+                                   (r"$\phi - \phi_{ss}$", r"$\tan\psi = -\dot\phi / (\phi\,\dot\gamma)$"))):
+        ax.set_xlabel(xl)
+        ax.set_ylabel(yl)
+    axes[0].set_ylim(bottom=0.2)
+    axes[0].legend(frameon=False, fontsize=7)
+    lines += ["", "| group | strain (window center) | I | mu | solid fraction | p (Pa) |", "|---|---|---|---|---|---|"] + rows
+    finish(fig, a.out, lines)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Figures and tables of a campaign of annular shear runs")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sizes = {"cells": (6.5, 4.2), "profiles": (6.5, 2.6), "width": (6.5, 2.6), "muI": (6.5, 2.8), "confidence": (6.5, 2.5),
-             "stratification": (3.2, 2.5), "tensor": (6.5, 2.4), "softness": (6.5, 2.6)}
+             "stratification": (3.2, 2.5), "tensor": (6.5, 2.4), "softness": (6.5, 2.6), "transient": (6.5, 2.5)}
     for name, func in (("cells", cmd_cells), ("profiles", cmd_profiles), ("width", cmd_width), ("muI", cmd_muI), ("confidence", cmd_confidence),
-                       ("stratification", cmd_stratification), ("tensor", cmd_tensor), ("softness", cmd_softness)):
+                       ("stratification", cmd_stratification), ("tensor", cmd_tensor), ("softness", cmd_softness), ("transient", cmd_transient)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("--out", required=True)
@@ -530,6 +612,10 @@ def main():
             p.add_argument("--hline_phi", nargs=2, action="append", default=[], metavar=("LABEL", "VALUE"), help="reference solid fraction")
         if name == "confidence":
             p.add_argument("--i0_range", nargs=2, type=float, default=[0.05, 5.0])
+        if name == "transient":
+            p.add_argument("--ref", nargs=2, action="append", default=[], metavar=("I_NOMINAL", "RUN"),
+                           help="steady run whose bulk values are the reference for the groups at this nominal I")
+            p.add_argument("--skip", type=float, default=0.25, help="strain below which the dilatancy points are left out")
         if name == "softness":
             p.add_argument("--jop", nargs=3, type=float, default=None, metavar=("MU_S", "MU_2", "I_0"),
                            help="correct each run to its group's mean bulk I with the slope of this Jop law (and --phi_slope)")
